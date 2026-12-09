@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -52,6 +53,12 @@ public class MainActivity extends Activity {
     private TextView placeLabel, coords, status;
     private Button btnToggle;
     private ProgressBar progress;
+    private TextView versionLabel;
+
+    // atualização automática
+    private UpdateManager.Release pendingRelease = null; // aguardando a permissão de instalar
+    private boolean updating = false;
+    private AlertDialog updateDialog;
 
     private boolean hasPoint = false;
     private double curLat, curLng;
@@ -115,6 +122,11 @@ public class MainActivity extends Activity {
         btnToggle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggle(); }
         });
+        versionLabel = (TextView) findViewById(R.id.versionLabel);
+        resetVersionLabel();
+        versionLabel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { checkForUpdate(true); }
+        });
 
         // restaura o último ponto
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -127,11 +139,144 @@ public class MainActivity extends Activity {
         }
 
         requestBasicPermissions();
+        checkForUpdate(false); // atualização automática ao abrir o app
     }
 
     @Override protected void onResume() {
         super.onResume();
         ui.post(refresher);
+        // voltou da tela "Instalar apps desconhecidos" com a permissão liberada
+        if (pendingRelease != null && canInstallUpdates()) startUpdate(pendingRelease);
+    }
+
+    @Override protected void onDestroy() {
+        if (updateDialog != null) updateDialog.dismiss();
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- atualização automática
+
+    private void resetVersionLabel() {
+        versionLabel.setText("v" + UpdateManager.currentVersion(this) + " • Verificar atualização");
+    }
+
+    private boolean canInstallUpdates() {
+        return Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** manual=true: avisa o resultado mesmo quando não há versão nova. */
+    private void checkForUpdate(final boolean manual) {
+        if (updating) return;
+        if (MockLocationService.running) {
+            if (manual) toast("Pare o GPS Fake antes de atualizar.");
+            return; // não derruba o app com o GPS ligado; confere de novo na próxima abertura
+        }
+        if (manual) versionLabel.setText("Verificando…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                UpdateManager.Release r = null;
+                boolean failed = false;
+                try {
+                    r = UpdateManager.fetchLatest();
+                } catch (Exception e) {
+                    failed = true;
+                }
+                final UpdateManager.Release fR = r;
+                final boolean fFailed = failed;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        resetVersionLabel();
+                        String cur = UpdateManager.currentVersion(MainActivity.this);
+                        if (fFailed) {
+                            if (manual) toast("Não foi possível verificar atualização. Verifique a internet.");
+                        } else if (fR == null || !VersionCompare.isNewer(fR.version, cur)) {
+                            if (manual) toast("Você já está na versão mais recente (v" + cur + ").");
+                        } else {
+                            startUpdate(fR);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void startUpdate(final UpdateManager.Release r) {
+        if (updating) return;
+
+        if (!canInstallUpdates()) {
+            // primeira vez: o Android exige liberar "Instalar apps desconhecidos" para este app
+            pendingRelease = r;
+            new AlertDialog.Builder(this)
+                    .setTitle("Nova versão " + r.version)
+                    .setMessage("Para atualizar sozinho, libere a instalação de atualizações:\n\n"
+                            + "1. Toque em \"Abrir configuração\".\n"
+                            + "2. Ative \"Permitir deste app\".\n"
+                            + "3. Volte para cá: a atualização começa sozinha.")
+                    .setPositiveButton("Abrir configuração", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + getPackageName())));
+                            } catch (Exception e) {
+                                startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+                            }
+                        }
+                    })
+                    .setNegativeButton("Agora não", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { pendingRelease = null; }
+                    })
+                    .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                        @Override public void onCancel(DialogInterface d) { pendingRelease = null; }
+                    })
+                    .show();
+            return;
+        }
+
+        updating = true;
+        pendingRelease = null;
+        final String head = "Baixando a versão " + r.version + "… ";
+        final String tail = "\n\nO app pode fechar sozinho ao terminar. É só abrir de novo.";
+        updateDialog = new AlertDialog.Builder(this)
+                .setTitle("Atualizando o app")
+                .setMessage(head + "0%" + tail)
+                .setCancelable(false)
+                .show();
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String error = null;
+                try {
+                    UpdateManager.downloadAndInstall(MainActivity.this, r, new UpdateManager.Progress() {
+                        @Override public void onProgress(final int pc) {
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (updateDialog != null) updateDialog.setMessage(head + pc + "%" + tail);
+                                }
+                            });
+                        }
+                    });
+                } catch (Exception e) {
+                    error = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                }
+                final String fError = error;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        updating = false;
+                        if (updateDialog == null) return;
+                        if (fError != null) {
+                            updateDialog.dismiss();
+                            toast("Falha ao atualizar: " + fError);
+                        } else {
+                            // entregue ao Android; se ele pedir confirmação, a tela dele aparece
+                            updateDialog.setMessage("Instalando a versão " + r.version + "…\n\n"
+                                    + "Se aparecer uma tela do Android, toque em Atualizar.");
+                            updateDialog.setCancelable(true);
+                        }
+                    }
+                });
+            }
+        }).start();
     }
 
     @Override protected void onPause() {
@@ -433,7 +578,7 @@ public class MainActivity extends Activity {
                 .setMessage("Para o GPS Fake funcionar, faça uma vez:\n\n"
                         + "1. Ative as Opções do desenvolvedor (Configurações › Sobre o telefone › toque 7 vezes em \"Número da versão\").\n\n"
                         + "2. Em Opções do desenvolvedor, toque em \"Selecionar app de local fictício\".\n\n"
-                        + "3. Escolha \"Brendler GPS Fake\" e volte aqui.")
+                        + "3. Escolha \"FAKE GPS by Brendler\" e volte aqui.")
                 .setPositiveButton("Abrir opções", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         try {

@@ -265,7 +265,7 @@ public class MockLocationService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
         b.setSmallIcon(R.drawable.ic_notif)
-                .setContentTitle("Brendler GPS Fake ativo")
+                .setContentTitle("FAKE GPS by Brendler ativo")
                 .setContentText(String.format(Locale.US, "%.6f, %.6f", lat, lng))
                 .setContentIntent(open)
                 .setOngoing(true)
