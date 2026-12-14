@@ -26,7 +26,7 @@ sed -e 's#<manifest #<manifest package="com.brendler.gpsfake" #' \
   --extra-packages com.google.android.gms.common:com.google.android.gms.base \
   --auto-add-overlay -R "$OUT/res_basement.zip" -R "$OUT/res_base.zip" \
   --java "$OUT/gen" --min-sdk-version 23 --target-sdk-version 34 \
-  --version-code 7 --version-name 1.6 "$OUT/res.zip"
+  --version-code 8 --version-name 1.7 "$OUT/res.zip"
 
 # 2) Java -> bytecode (Java 8)
 javac -nowarn -source 8 -target 8 -encoding UTF-8 -bootclasspath "$ANDROID_JAR" -cp "$(ls third_party/jars/*.jar | tr '\n' :)" \

@@ -543,9 +543,72 @@ public class MainActivity extends Activity {
             showMockHelp();
             return;
         }
+        if (needsBackgroundSetup()) {
+            showBackgroundHelp();
+            return;
+        }
+        startMock();
+    }
+
+    private void startMock() {
         MockLocationService.lastError = null;
         sendToService();
         ui.postDelayed(new Runnable() { @Override public void run() { refreshState(); } }, 600);
+    }
+
+    // ---------------------------------------------------------------- manter ativo em 2º plano
+
+    private boolean canOverlay() {
+        return Build.VERSION.SDK_INT < 26 || Settings.canDrawOverlays(this);
+    }
+
+    private boolean ignoresBattery() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    /** true se falta alguma permissão e o usuário ainda não pediu para não perguntar mais. */
+    private boolean needsBackgroundSetup() {
+        if (canOverlay() && ignoresBattery()) return false;
+        return !getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("skipBgHelp", false);
+    }
+
+    private void showBackgroundHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("Manter o GPS Fake ativo")
+                .setMessage("Alguns aparelhos (Xiaomi, Samsung, Motorola…) congelam o app em segundo plano "
+                        + "e o navegador fica esperando a localização até dar \"tempo esgotado\".\n\n"
+                        + "Para evitar isso, permita:\n"
+                        + (canOverlay() ? "" : "• Sobrepor a outros apps (uma janela invisível de 1 pixel)\n")
+                        + (ignoresBattery() ? "" : "• Sem restrição de bateria\n"))
+                .setPositiveButton("Permitir", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { openBackgroundSettings(); }
+                })
+                .setNeutralButton("Não perguntar mais", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("skipBgHelp", true).apply();
+                        startMock();
+                    }
+                })
+                .setNegativeButton("Agora não", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { startMock(); }
+                })
+                .show();
+    }
+
+    private void openBackgroundSettings() {
+        Uri pkg = Uri.parse("package:" + getPackageName());
+        try {
+            if (!ignoresBattery()) {
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg));
+            }
+        } catch (Exception ignored) { }
+        try {
+            if (!canOverlay()) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg));
+            }
+        } catch (Exception ignored) { }
     }
 
     private void sendToService() {

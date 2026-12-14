@@ -16,6 +16,11 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.graphics.PixelFormat;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.LocationServices;
@@ -53,6 +58,13 @@ public class MockLocationService extends Service {
     private FusedLocationProviderClient fused; // Google Play Services (usado pelo Google Maps e outros)
     private final List<String> providers = new ArrayList<String>();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /**
+     * Janela invisível de 1x1 px. Xiaomi/HyperOS (GreezeManager), Samsung, Oppo etc.
+     * congelam apps em segundo plano mesmo com serviço em primeiro plano, e aí o envio
+     * da posição para: o Chrome espera e dá "tempo esgotado". Com algo "na tela" o
+     * sistema não congela o app.
+     */
+    private View keepAlive;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -99,6 +111,7 @@ public class MockLocationService extends Service {
             running = true;
             lastError = null;
             acquireWakeLock();
+            addKeepAliveWindow();
             handler.post(tick);
         } else {
             push(); // posição alterada enquanto ativo
@@ -220,8 +233,34 @@ public class MockLocationService extends Service {
         } catch (Throwable ignored) { }
     }
 
+    private void addKeepAliveWindow() {
+        if (keepAlive != null || Build.VERSION.SDK_INT < 26) return;
+        if (!Settings.canDrawOverlays(this)) return;
+        try {
+            WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(1, 1,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            View v = new View(this);
+            wm.addView(v, lp);
+            keepAlive = v;
+        } catch (Throwable ignored) { keepAlive = null; }
+    }
+
+    private void removeKeepAliveWindow() {
+        if (keepAlive == null) return;
+        try { ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(keepAlive); }
+        catch (Throwable ignored) { }
+        keepAlive = null;
+    }
+
     private void stopAll() {
         running = false;
+        removeKeepAliveWindow();
         gmsStatus = null;
         lastFusedOk = 0;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
